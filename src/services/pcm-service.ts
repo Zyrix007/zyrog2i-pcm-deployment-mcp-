@@ -145,6 +145,38 @@ function computeChangedFields(
   return changed;
 }
 
+const EDIT_OPS = ['create', 'update', 'get', 'delete'] as const;
+const EDIT_TARGETS = ['memory', 'task'] as const;
+
+const EDIT_WRITE_ARGS = [
+  'id', 'content', 'reason', 'provenance', 'source_type', 'source_ref',
+  'change_summary', 'idempotency_key', 'correlation_id', 'actor_attribution',
+];
+const EDIT_DELETE = {
+  args: ['id', 'expected_version', 'reason', 'change_summary', 'idempotency_key', 'correlation_id', 'actor_attribution'],
+  fields: [] as string[],
+};
+const EDIT_MEMORY_FIELDS = ['type', 'confidence', 'privacy_classification', 'expires_at'];
+const EDIT_TASK_FIELDS = [
+  'title', 'confirmed_specification', 'constraints', 'assumptions', 'acceptance_criteria', 'priority',
+  'assignments', 'dependency_refs', 'open_questions', 'blockers', 'verification_status',
+];
+const EDIT_RULES = {
+  create: {
+    memory: { args: [...EDIT_WRITE_ARGS, 'tags', 'scope', 'project_id', 'task_id'], fields: EDIT_MEMORY_FIELDS },
+    task: { args: [...EDIT_WRITE_ARGS, 'project_id', 'current_stage', 'status'], fields: EDIT_TASK_FIELDS },
+  },
+  update: {
+    memory: { args: [...EDIT_WRITE_ARGS, 'expected_version', 'tags', 'status'], fields: EDIT_MEMORY_FIELDS },
+    task: {
+      args: [...EDIT_WRITE_ARGS, 'expected_version', 'project_id', 'current_stage', 'status'],
+      fields: [...EDIT_TASK_FIELDS, 'allow_dependency_removal'],
+    },
+  },
+  get: { memory: { args: ['id'], fields: [] as string[] }, task: { args: ['id'], fields: [] as string[] } },
+  delete: { memory: EDIT_DELETE, task: EDIT_DELETE },
+};
+
 export class PcmService {
   public readonly db: SqliteDatabase;
   public readonly config: PcmConfig;
@@ -1065,6 +1097,126 @@ export class PcmService {
         };
       },
     });
+  }
+
+  // ==========================================================================
+  // pcm_edit: one call that writes and returns the row as stored
+  // ==========================================================================
+
+  public edit(rawInput: Record<string, unknown>): Record<string, unknown> {
+    const input = assertObject(rawInput, 'edit');
+    assertNoCallerNamespaceSpoofing(input, this.namespace);
+    const op = assertEnum(input.op, EDIT_OPS, 'op');
+    const target = assertEnum(input.target, EDIT_TARGETS, 'target');
+    const fields = input.fields === undefined ? {} : assertObject(input.fields, 'fields');
+
+    // Underlying writes ignore unknown keys, so anything that would not be applied is rejected here.
+    const rules = EDIT_RULES[op][target];
+    const unused = [
+      ...Object.keys(input).filter((k) => !['op', 'target', 'fields', ...rules.args].includes(k)),
+      ...Object.keys(fields).filter((k) => !rules.fields.includes(k)).map((k) => `fields.${k}`),
+    ];
+    if (unused.length > 0 || (input.fields !== undefined && rules.fields.length === 0)) {
+      const names = unused.length > 0 ? unused.join(', ') : 'fields';
+      throw new PcmError('INVALID_INPUT', `Not applicable to op="${op}" target="${target}": ${names}`, {
+        not_applicable: unused,
+      });
+    }
+
+    try {
+      assertNoSecrets(input, 'edit');
+    } catch (err) {
+      if (!(err instanceof PcmError)) throw err;
+      throw new PcmError(err.code, err.message, {
+        ...err.details,
+        stored: false,
+        secret_scan: { stripped: true, note: `Rejected, nothing was stored: ${String(err.details?.field)}` },
+      });
+    }
+
+    const id =
+      op === 'create' && input.id === undefined ? undefined : assertNonEmptyString(input.id, 'id', MAX_SHORT_TEXT_LENGTH);
+    if (op === 'update' || op === 'delete') assertExpectedVersion(input.expected_version);
+
+    let causation: { reason: string; sourceType: string; sourceRef: string } | null = null;
+    if (op === 'create' || op === 'update') {
+      causation = {
+        reason: assertNonEmptyString(input.reason, 'reason', MAX_SHORT_TEXT_LENGTH),
+        sourceType: assertNonEmptyString(input.source_type, 'source_type', MAX_SHORT_TEXT_LENGTH),
+        sourceRef: assertNonEmptyString(input.source_ref, 'source_ref', MAX_SHORT_TEXT_LENGTH),
+      };
+      assertObject(input.provenance, 'provenance');
+    }
+
+    // One transaction: the returned row is read from the primary table before anyone else can change it.
+    return this.db.transaction(() => {
+      const written = op === 'get' ? null : this.applyEdit(op, target, id, input, fields, causation);
+      const recordId = written?.id ?? (id as string);
+      const record = target === 'memory' ? this.memoryRow(recordId) : this.taskGet({ id: recordId });
+      return {
+        op,
+        target,
+        ...record,
+        content: 'content' in record ? record.content : record.initial_request_summary,
+        tags: 'tags' in record ? record.tags : null,
+        ...(op === 'delete' ? { deleted: true } : {}),
+        receipt: written?.receipt ?? null,
+        ...(written?.replay ? { idempotent_replay: true } : {}),
+        secret_scan: { stripped: false, note: null },
+      };
+    });
+  }
+
+  private memoryRow(id: string): MemoryRecord {
+    const row = this.db.get('SELECT * FROM memories WHERE id = ? AND namespace_id = ?', [id, this.namespace]);
+    if (!row) throw new PcmError('NOT_FOUND', `Memory "${id}" was not found`, { entity: 'Memory', id });
+    return mapMemoryRow(row);
+  }
+
+  private applyEdit(
+    op: 'create' | 'update' | 'delete',
+    target: (typeof EDIT_TARGETS)[number],
+    id: string | undefined,
+    input: Record<string, unknown>,
+    fields: Record<string, unknown>,
+    causation: { reason: string; sourceType: string; sourceRef: string } | null
+  ): { id: string; receipt: ReceiptRecord; replay: boolean } {
+    // `args` uses the parameter names of the existing create/update methods.
+    const args: Record<string, unknown> = { ...fields };
+    for (const [k, v] of Object.entries(input)) {
+      if (!['op', 'target', 'fields', 'reason', 'content', 'source_type', 'source_ref', 'provenance'].includes(k)) {
+        args[k] = v;
+      }
+    }
+    if (id !== undefined) args.id = id;
+    if (input.content !== undefined) args[target === 'memory' ? 'content' : 'initial_request_summary'] = input.content;
+
+    const reason = causation?.reason ?? (typeof input.reason === 'string' ? input.reason : undefined);
+    if (reason !== undefined) {
+      args.change_summary ??= reason;
+      args.provenance = {
+        ...((input.provenance as Record<string, unknown> | undefined) ?? {}),
+        recorded_reason: reason,
+        // Tasks have no source columns, so their source is kept in provenance.
+        ...(target === 'task' && causation ? { source: causation.sourceType, external_ref: causation.sourceRef } : {}),
+      };
+    }
+    if (target === 'memory' && causation) {
+      args.source_type = causation.sourceType;
+      args.source_ref = causation.sourceRef;
+    }
+    // Delete is a tombstone: the row stays readable with status="archived".
+    if (op === 'delete') args.status = 'archived';
+
+    const result =
+      target === 'memory'
+        ? op === 'create'
+          ? this.memoryCreate(args)
+          : this.memoryUpdate(args)
+        : op === 'create'
+          ? this.taskCreate(args)
+          : this.taskUpdate(args);
+    return { id: result.entity.id, receipt: result.receipt, replay: Boolean(result.idempotent_replay) };
   }
 
   // ==========================================================================

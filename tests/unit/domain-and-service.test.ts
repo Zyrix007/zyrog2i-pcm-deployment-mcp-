@@ -119,12 +119,12 @@ test('Migration v2 -> v3 preserves existing mcp_sessions rows and allows tool_pr
   }
 });
 
-test('Tool registry exposes 8 (core), 14 (standard), 32 (full) tools and honors extra/disabled overrides', () => {
-  assert.equal(PCM_TOOLS.length, 32);
-  assert.equal(getToolsForProfile('full').length, 32);
+test('Tool registry exposes 8 (core), 15 (standard), 33 (full) tools and honors extra/disabled overrides', () => {
+  assert.equal(PCM_TOOLS.length, 33);
+  assert.equal(getToolsForProfile('full').length, 33);
   assert.equal(getToolsForProfile('core').length, 8);
   const standard = getToolsForProfile('standard').map((t) => t.name);
-  assert.equal(standard.length, 14);
+  assert.equal(standard.length, 15);
   for (const required of [
     'pcm_project_create',
     'pcm_project_merge',
@@ -149,7 +149,7 @@ test('Tool registry exposes 8 (core), 14 (standard), 32 (full) tools and honors 
     extraTools: ['pcm_project_get', 'pcm_memory_forget'],
     disabledTools: ['pcm_memory_forget', 'pcm_health'],
   }).map((t) => t.name);
-  assert.equal(disabledWins.length, 13); // 14 + pcm_project_get - pcm_memory_forget - pcm_health
+  assert.equal(disabledWins.length, 14); // 15 + pcm_project_get - pcm_memory_forget - pcm_health
   assert.ok(disabledWins.includes('pcm_project_get'));
   assert.ok(!disabledWins.includes('pcm_memory_forget'));
   assert.ok(!disabledWins.includes('pcm_health'));
