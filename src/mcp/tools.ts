@@ -58,11 +58,11 @@ const PAGINATION_PROPS = {
 };
 
 /**
- * 32 concise, pcm_* namespaced tools (duplicate pcm_knowledge_navigation_get_update removed).
+ * 33 concise, pcm_* namespaced tools (duplicate pcm_knowledge_navigation_get_update removed).
  * Tiers:
  * - core (8 tools): daily context/task/memory essentials
- * - standard (14 tools): core + pcm_project_create/merge/batch_update + pcm_memory_update/archive/forget
- * - full (32 tools): all tools
+ * - standard (15 tools): core + pcm_edit + pcm_project_create/merge/batch_update + pcm_memory_update/archive/forget
+ * - full (33 tools): all tools
  */
 export const PCM_TOOLS: McpToolDefinition[] = [
   // 1. Health
@@ -258,6 +258,44 @@ export const PCM_TOOLS: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: (service, args) => service.memoryForget(args),
+  },
+
+  {
+    name: 'pcm_edit',
+    description:
+      'Write and verify in one call. Returns the record as stored, read from the primary table (not the search index). op=get reads by ID; op=delete archives (tombstone, not a purge). create/update require reason, provenance, source_type, source_ref. memory create needs fields.type; task create needs fields.title and fields.confirmed_specification. For tasks, content is initial_request_summary. Secrets are rejected, never silently stripped.',
+    readOnlyHint: false,
+    requiredScope: 'pcm:write',
+    minProfile: 'standard',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['create', 'update', 'get', 'delete'] },
+        target: { type: 'string', enum: ['memory', 'task'] },
+        id: { type: 'string', description: 'Required for update/get/delete; optional new ID for create.' },
+        expected_version: { type: 'integer', minimum: 1, description: 'Required for update/delete.' },
+        content: { type: 'string' },
+        fields: {
+          type: 'object',
+          description:
+            'Memory: type, confidence, privacy_classification, expires_at. Task: title, confirmed_specification, constraints, assumptions, acceptance_criteria, priority, assignments, dependency_refs, open_questions, blockers, verification_status, allow_dependency_removal (update).',
+        },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Memory only.' },
+        scope: { type: 'string', enum: [...MEMORY_SCOPES], description: 'Memory create only.' },
+        project_id: { type: 'string' },
+        task_id: { type: 'string', description: 'Memory create only.' },
+        status: { type: 'string' },
+        current_stage: { type: 'string', description: 'Task only.' },
+        reason: { type: 'string' },
+        provenance: { type: 'object' },
+        source_type: { type: 'string' },
+        source_ref: { type: 'string' },
+        ...WRITE_METADATA_PROPS,
+      },
+      required: ['op', 'target'],
+      additionalProperties: false,
+    },
+    handler: (service, args) => service.edit(args),
   },
 
   // 5. Projects
