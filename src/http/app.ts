@@ -128,7 +128,7 @@ export function createPcmHttpServer(configOverrides?: Partial<PcmConfig>): PcmHt
       if (await handleOAuthRoute(req, res, url, config, authService)) return;
 
       // Admin API (login, logout, live connected sessions, API keys, revocation)
-      if (await handleAdminRoute(req, res, url, config, authService)) return;
+      if (await handleAdminRoute(req, res, url, config, authService, db, logger)) return;
 
       // Streamable HTTP MCP endpoint (/mcp and /api/mcp)
       if (await handleMcpHttpRoute(req, res, url, { config, db, authService, logger })) return;

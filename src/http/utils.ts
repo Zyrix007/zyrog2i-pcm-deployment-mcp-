@@ -126,6 +126,15 @@ export function sendHtml(
   res.end(html);
 }
 
+export function sendAttachment(res: http.ServerResponse, filename: string, body: Buffer): void {
+  applySecurityHeaders(res, false);
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/[^a-zA-Z0-9_.-]/g, '_')}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}
+
 export function sendJavaScript(
   res: http.ServerResponse,
   statusCode: number,

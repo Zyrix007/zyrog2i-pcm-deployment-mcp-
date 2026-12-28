@@ -1,14 +1,18 @@
+import * as fs from 'node:fs';
 import * as http from 'node:http';
-import type { PcmConfig } from '../config.js';
+import type { PcmConfig, StderrLogger } from '../config.js';
 import { PcmError } from '../domain/errors.js';
 import { type PcmScope, SUPPORTED_SCOPES } from '../mcp/scopes.js';
 import type { AuthService } from '../services/auth-service.js';
+import { PcmService } from '../services/pcm-service.js';
+import type { SqliteDatabase } from '../storage/database.js';
 import { ADMIN_COOKIE_NAME } from './oauth-routes.js';
 import {
   extractBearerToken,
   parseCookies,
   readFormOrJsonBody,
   resolvePublicOrigin,
+  sendAttachment,
   sendJson,
 } from './utils.js';
 
@@ -66,7 +70,9 @@ export async function handleAdminRoute(
   res: http.ServerResponse,
   url: URL,
   config: PcmConfig,
-  authService: AuthService
+  authService: AuthService,
+  db: SqliteDatabase,
+  logger: StderrLogger
 ): Promise<boolean> {
   const method = (req.method ?? 'GET').toUpperCase();
   const pathname = url.pathname;
@@ -131,6 +137,29 @@ export async function handleAdminRoute(
       namespace: auth.namespaceId,
       csrf_token: auth.csrfToken,
     });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/export') {
+    if (!requireCsrfIfCookie(req, auth)) {
+      sendJson(res, 403, { error: 'csrf_invalid', error_description: 'Missing or invalid X-CSRF-Token' });
+      return true;
+    }
+    const service = new PcmService(db, config, logger, {
+      namespace: auth.namespaceId,
+      exposeHostPaths: true,
+      actorIdentity: { display: auth.email ?? 'admin', auth_method: auth.viaCookie ? 'system' : 'api_key' },
+    });
+    const snapshot = await service.snapshotExport({ label: 'download' });
+    const filePath = String(snapshot.export_path);
+    let body: Buffer;
+    try {
+      body = fs.readFileSync(filePath);
+    } finally {
+      // Downloads are not kept on the volume.
+      fs.rmSync(filePath, { force: true });
+    }
+    sendAttachment(res, String(snapshot.filename), body);
     return true;
   }
 

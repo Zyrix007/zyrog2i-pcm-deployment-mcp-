@@ -118,6 +118,10 @@ export const CONNECT_PORTAL_JS = String.raw`(function () {
     if (toggleBtn) toggleBtn.textContent = isAuth ? 'Sign out' : 'Sign in';
     if (signedOutEl) signedOutEl.classList.toggle('hidden', isAuth);
     if (formEl) formEl.classList.toggle('hidden', !isAuth);
+    var downloadEl = $('downloadDataBtn');
+    var downloadOutEl = $('downloadSignedOut');
+    if (downloadEl) downloadEl.classList.toggle('hidden', !isAuth);
+    if (downloadOutEl) downloadOutEl.classList.toggle('hidden', isAuth);
   }
 
   function renderSignedOutConnected(message) {
@@ -499,6 +503,36 @@ export const CONNECT_PORTAL_JS = String.raw`(function () {
     });
   }
 
+  var downloadBtn = $('downloadDataBtn');
+  if (downloadBtn) {
+    downloadBtn.addEventListener('click', async function () {
+      var errEl = $('downloadErr');
+      if (errEl) errEl.classList.add('hidden');
+      downloadBtn.disabled = true;
+      try {
+        var headers = {};
+        if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+        var res = await fetch('/api/admin/export', { method: 'POST', credentials: 'same-origin', headers: headers });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var match = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+        var link = document.createElement('a');
+        link.href = URL.createObjectURL(await res.blob());
+        link.download = match ? match[1] : 'pcm-snapshot.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = 'Download failed (' + err.message + '). Try signing in again.';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        downloadBtn.disabled = false;
+      }
+    });
+  }
+
   ensureLoginInputsUsable();
   setProfile(configEl.getAttribute('data-default-profile') || 'full');
   loadSessions();
@@ -743,6 +777,14 @@ export function renderConnectPortalHtml(config: PcmConfig): string {
     <h2>Connected now</h2>
     <div id="connectedList" class="muted">Sign in to inspect and revoke connected clients, API keys, and active MCP sessions. <button type="button" class="link-btn" data-open-login="true">Sign in</button></div>
     <div id="connectedErr" class="err hidden"></div>
+  </section>
+
+  <section class="card">
+    <h2>Your data</h2>
+    <p class="note">Download your projects, tasks, memories and other saved entries as one JSON file. Secrets are redacted.</p>
+    <button id="downloadDataBtn" class="primary-btn hidden" type="button">Download all data</button>
+    <div id="downloadSignedOut" class="muted">Sign in to download. <button type="button" class="link-btn" data-open-login="true">Sign in</button></div>
+    <div id="downloadErr" class="err hidden"></div>
   </section>
 
   <section class="card">
